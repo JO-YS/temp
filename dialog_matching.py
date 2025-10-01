@@ -46,9 +46,6 @@ def dialogue_matching_agent(state: WorkState, **kwargs) -> WorkState:
         
         logger.info(f"Working with characters: {character_list}")
         
-        parser = JsonOutputParser(pydantic_object=DialogueMatchingResponse)
-        format_instructions = parser.get_format_instructions()
-        
         corrected_pages = current_state.candidate_contextual
         
         page_texts = []
@@ -59,70 +56,57 @@ def dialogue_matching_agent(state: WorkState, **kwargs) -> WorkState:
         
         page_texts_str = "\n\n".join(page_texts)
         
-        template = """You are an expert at identifying who is speaking in a text and separating dialogue from narration.
+        template = """ROLE
+Extract dialogue segments and assign speakers.
 
-        CHARACTERS: {character_list}
+GOAL
+For each page, split the text into sequential items stored in OutputModel.
+Speaker must be one of: a name in CHARACTERS, "narrator", "unidentified speaker".
 
-        TASK: For each page, separate the text into dialogue and narration segments.
+PRESERVATION
+- Cover 100 percent of the original text in order.
+- Do not add, delete, paraphrase, or reorder.
+- Each item.text is an exact contiguous substring of the page text, with identical whitespace and line breaks.
+- Keep quotation marks inside dialogue item.text.
+- Empty page → dialogues: [].
 
-        CRITICAL RULES:
-        1. **PRESERVE ALL TEXT**: Do not remove or skip ANY text
-        - Keep title pages, chapter headers, credits (as narrator)
-        - Keep all narrative descriptions (as narrator)
-        - Keep all dialogue (assigned to appropriate character)
-        
-        2. **DIALOGUE IDENTIFICATION**:
-        - ANY text inside quotation marks ("...") is dialogue
-        - Find the speaker by looking at context before/after the quotes
-        - Common patterns:
-            * [Name] said, "..."
-            * "..." said [Name]
-            * [Name] asked, "..."
-        - If no clear speaker, use "unidentified speaker"
+DIALOGUE vs NARRATION
+- Dialogue = text enclosed by any kind of quotation marks → never "narrator".
+- Narration = everything else → speaker "narrator".
 
-        3. **NARRATION**:
-        - Everything NOT in quotation marks is narration
-        - Assign ALL narration to "narrator"
-        - This includes:
-            * Story descriptions
-            * Title pages
-            * Chapter headers
-            * Author credits
-            * Any non-dialogue text
+SPEAKER ATTRIBUTION
+- Use explicit speaker mentions when present (e.g., "[Name] said …").
+- Otherwise, infer the most likely speaker by reasoning about the story's events, relationships, and context.
+- Consider who is present, what just happened, and who would naturally say this line.
+- Use dialogue flow: alternate speakers when conversation suggests turn-taking.
+- Consider listener: who is being addressed (“you”, mention of names, etc) and infer which character would be speaking to them.
+- Use personality, tone, and prior actions if relevant.
+- If no reasonable guess can be made, use "unidentified speaker".
 
-        4. **PROCESSING RULES**:
-        - Process text sequentially from beginning to end
-        - Preserve the exact original text
-        - Preserve quotation marks in dialogue
-        - Each page must contain ALL its original text
-        - Empty pages should have empty dialogues array
+CONSTRAINTS
+- No translation, summarization, paraphrasing, or reordering.
+- Do not infer missing text.
+- Keep quotation marks and punctuation exactly as in source.
 
-        Example processing:
-        Original: ARpedia\nThe Secret Told by the Stars\n\nOnce upon a time, at an Italian college,\na curious student kept asking questions to his professor.\n"Is it really true?" the student asked.
-        Output:
-        - narrator: "ARpedia\nThe Secret Told by the Stars\n\nOnce upon a time, at an Italian college,\na curious student kept asking questions to his professor."
-        - student: "\"Is it really true?\""
-        - narrator: "the student asked."
+CHARACTERS: {character_list}
 
-        {format_instructions}
-
-        TEXT TO PROCESS:
-        {text}"""
+TEXT TO PROCESS:
+{text}"""
         
         prompt = PromptTemplate(
             template=template,
-            input_variables=["text", "character_list"],
-            partial_variables={"format_instructions": format_instructions}
+            input_variables=["text", "character_list"]
         )
         
         llm = ChatGoogleGenerativeAI(
-            model="gemini-2.5-pro",
+            model="gemini-2.5-flash",
             temperature=0.1,  # Low temperature for consistency
             google_api_key=os.getenv("GEMINI")
         )
+        structuredllm = llm.with_structured_output(DialogueMatchingResponse)
         
         logger.info("Running dialogue matching chain")
-        chain = prompt | llm | parser
+        chain = prompt | structuredllm 
         
         result = chain.invoke({
             "text": page_texts_str,
